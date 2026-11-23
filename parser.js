@@ -1,132 +1,152 @@
 const puppeteer = require('puppeteer');
 const fs = require('fs');
-const path = require('path');
+const cfgLib = require('./config');
+const scrapers = require('./sites');
+const { diffFilms, describe } = require('./diff');
+const { sendChanges } = require('./mailer');
 
-const CONFIG_FILE = path.join(__dirname, 'config.json');
-const config = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
-const STATE_FILE = path.resolve(__dirname, config.stateFile);
-const NEW_FILE = path.resolve(__dirname, config.newFilmsFile);
-const STATUS_FILE = path.resolve(__dirname, 'status.json');
+const config = cfgLib.load();
+const STATE_FILE = cfgLib.resolve(config.stateFile);
+const CHANGES_FILE = cfgLib.resolve(config.changesFile);
+const STATUS_FILE = cfgLib.resolve(config.statusFile || 'status.json');
+const MAX_CHANGES = 1000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ts = () => new Date().toLocaleString('ru-RU');
+const moscowToday = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format(new Date());
 
-// Каждый экстрактор выполняется внутри страницы и возвращает [{ key, title, extra }]
-const extractors = {
-  movietaste: () => {
-    const root = document.querySelector('#event');
-    if (!root) return null;
-    const res = [];
-    root.querySelectorAll('[data-city-panel]').forEach((panel) => {
-      const city = panel.getAttribute('data-city-panel');
-      panel.querySelectorAll('.film-card').forEach((card) => {
-        const alt = (card.querySelector('img')?.getAttribute('alt') || '').trim();
-        const title = alt.replace(/^Постер фильма\s*/i, '').replace(/^[«"]|[»"]$/g, '').trim();
-        if (title) res.push({ key: `${city}|${title}`, title, extra: { city } });
-      });
-    });
-    return res;
-  },
-  kinomania: () => {
-    // Раскрывающийся блок «Все фильмы» (<details>) уже есть в DOM, поэтому h3 внутри секции покрывают и его
-    const root = document.querySelector('#movie-dinners');
-    if (!root) return null;
-    const res = [];
-    root.querySelectorAll('h3').forEach((h) => {
-      const title = h.textContent.trim();
-      const a = h.closest('a');
-      const slug = (a?.getAttribute('href') || '').replace(/^\/movies\//, '') || title;
-      const info = (h.nextElementSibling?.textContent || '').trim();
-      if (title) res.push({ key: slug, title, extra: { info, inAllFilms: !!h.closest('details') } });
-    });
-    return res;
-  },
-  cinemer: () => {
-    // #tickets — якорь Tilda (<a name="tickets">), афиша лежит в следующем блоке #poster
-    const root = document.querySelector('#poster') || document.querySelector('.cinemer-poster');
-    if (!root) return null;
-    const res = [];
-    root.querySelectorAll('.cinemer-poster__card').forEach((card) => {
-      const title = (card.querySelector('.cinemer-poster__card-title')?.textContent || '').trim();
-      const status = (card.querySelector('.cinemer-poster__availability')?.textContent || '').trim();
-      if (title) res.push({ key: title, title, extra: { status } });
-    });
-    return res;
-  },
+const loadJson = (file, fallback) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf-8'));
+  } catch {
+    return fallback;
+  }
 };
+// Пишем через временный файл, чтобы веб-страница не прочитала недописанный JSON
+const saveJson = (file, data) => {
+  fs.writeFileSync(file + '.tmp', JSON.stringify(data, null, 2));
+  fs.renameSync(file + '.tmp', file);
+};
+
+// [{key,title,city,sessions:[...]}] -> { key: {title, city, sessions: {date: [...]}} }, только будущие даты
+function normalize(list, today) {
+  const films = {};
+  for (const f of list) {
+    const sessions = {};
+    for (const s of f.sessions) {
+      if (!s.date || s.date < today) continue;
+      (sessions[s.date] ||= []).push({ time: s.time || '', avail: s.avail || '', place: s.place || '' });
+    }
+    for (const d of Object.keys(sessions)) sessions[d].sort((a, b) => a.time.localeCompare(b.time));
+    films[f.key] = { title: f.title, city: f.city || '', sessions };
+  }
+  return films;
+}
+const prune = (films, today) => {
+  const out = {};
+  for (const [k, f] of Object.entries(films || {})) {
+    out[k] = { ...f, sessions: Object.fromEntries(Object.entries(f.sessions).filter(([d]) => d >= today)) };
+  }
+  return out;
+};
+const totalSessions = (films) => Object.values(films).reduce((n, f) => n + Object.values(f.sessions).reduce((m, l) => m + l.length, 0), 0);
 
 async function scrapeSite(browser, site) {
   const attempts = config.retryAttempts || 3;
+  let lastError = 'unknown';
   for (let i = 1; i <= attempts; i++) {
     const page = await browser.newPage();
     try {
       await page.setUserAgent(config.userAgent);
       await page.setViewport({ width: 1366, height: 900 });
-      await page.goto(site.url, { waitUntil: 'networkidle2', timeout: config.timeout });
-      await sleep(config.waitAfterLoad);
-      const items = await page.evaluate(extractors[site.extractor]);
-      if (!items) throw new Error(`блок не найден на странице ${site.url}`);
-      if (!items.length) throw new Error('блок найден, но фильмов нет');
-      return items;
+      const list = await scrapers[site.scraper](page, site, config);
+      if (!list || !list.length) throw new Error('фильмы не найдены');
+      return { films: list };
     } catch (e) {
+      lastError = e.message;
       console.error(`[${ts()}] ${site.name}: попытка ${i}/${attempts} — ${e.message}`);
       if (i < attempts) await sleep(config.retryDelay);
     } finally {
       await page.close().catch(() => {});
     }
   }
-  return null;
+  return { error: lastError };
 }
 
-function loadJson(file, fallback) {
+async function notify(changes) {
+  const m = config.mail;
+  if (!m.enabled) return;
+  const pending = changes.filter((c) => c.notified === false);
+  if (!pending.length) return;
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf-8'));
-  } catch {
-    return fallback;
+    await sendChanges(pending, config);
+    pending.forEach((c) => (c.notified = true));
+    console.log(`[${ts()}] Письмо отправлено (${pending.length} изм.) → ${m.to}`);
+  } catch (e) {
+    // notified остаётся false — отправка повторится при следующей проверке
+    console.error(`[${ts()}] Не удалось отправить письмо: ${e.message}`);
   }
 }
 
 async function runOnce() {
+  const startedAt = new Date().toISOString();
+  const prevStatus = loadJson(STATUS_FILE, {});
+  saveJson(STATUS_FILE, { ...prevStatus, running: true, startedAt, intervalMinutes: config.checkIntervalMinutes });
+
   const browser = await puppeteer.launch({
     headless: 'new',
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--window-position=-32000,-32000'],
   });
   const state = loadJson(STATE_FILE, {});
-  const newLog = loadJson(NEW_FILE, []);
-  let found = 0;
+  const changes = loadJson(CHANGES_FILE, []);
+  const siteStatus = {};
+  const today = moscowToday();
 
   try {
     for (const site of config.sites) {
-      const items = await scrapeSite(browser, site);
-      if (!items) {
-        console.error(`[${ts()}] ${site.name}: не удалось получить данные, состояние не изменено`);
+      const res = await scrapeSite(browser, site);
+      const at = new Date().toISOString();
+      if (res.error) {
+        console.error(`[${ts()}] ${site.name}: ошибка, состояние не изменено`);
+        siteStatus[site.name] = { ok: false, error: res.error, at };
         continue;
       }
-      const first = !state[site.name];
-      const known = new Set((state[site.name] || []).map((f) => f.key));
-      const fresh = items.filter((f) => !known.has(f.key));
+      const next = normalize(res.films, today);
+      const prevFilms = state[site.name] && state[site.name].films;
 
-      // Известные фильмы не удаляем, чтобы временное исчезновение не давало ложных «новинок»
-      const merged = [...(state[site.name] || []), ...fresh.map((f) => ({ ...f, firstSeen: new Date().toISOString() }))];
-      state[site.name] = merged;
-
-      console.log(`[${ts()}] ${site.name}: на сайте ${items.length}, новых ${first ? 0 : fresh.length}${first ? ' (первый запуск, сохранён список)' : ''}`);
-      if (!first) {
-        for (const f of fresh) {
-          found++;
-          console.log(`  НОВЫЙ ФИЛЬМ [${site.name}]: ${f.title} ${JSON.stringify(f.extra)}`);
-          newLog.push({ site: site.name, url: site.url, ...f, foundAt: new Date().toISOString() });
-        }
+      // Пустой результат при непустом прошлом — вероятно сбой вёрстки/загрузки, а не «все сеансы отменены»
+      if (prevFilms && totalSessions(next) === 0 && totalSessions(prune(prevFilms, today)) > 0) {
+        const error = 'сайт вернул фильмы без единого сеанса — результат отброшен';
+        console.error(`[${ts()}] ${site.name}: ${error}`);
+        siteStatus[site.name] = { ok: false, error, at };
+        continue;
       }
+
+      let found = [];
+      if (prevFilms) {
+        found = diffFilms(site.name, prune(prevFilms, today), next).map((c) => ({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          at,
+          ...c,
+          notified: config.mail.enabled ? false : null,
+        }));
+      }
+      changes.push(...found);
+      state[site.name] = { films: next, updatedAt: at };
+      siteStatus[site.name] = { ok: true, at, films: Object.keys(next).length, sessions: totalSessions(next) };
+
+      console.log(`[${ts()}] ${site.name}: фильмов ${Object.keys(next).length}, сеансов ${totalSessions(next)}, изменений ${found.length}${prevFilms ? '' : ' (первый запуск, сохранён список)'}`);
+      found.forEach((c) => console.log(`   • ${c.film}: ${describe(c)}`));
     }
   } finally {
     await browser.close();
   }
 
-  fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
-  fs.writeFileSync(NEW_FILE, JSON.stringify(newLog, null, 2));
-  fs.writeFileSync(STATUS_FILE, JSON.stringify({ lastCheck: new Date().toISOString(), intervalMinutes: config.checkIntervalMinutes }));
-  return found;
+  await notify(changes);
+  saveJson(STATE_FILE, state);
+  saveJson(CHANGES_FILE, changes.slice(-MAX_CHANGES));
+  const lastCheck = new Date().toISOString();
+  saveJson(STATUS_FILE, { running: false, startedAt, lastCheck, intervalMinutes: config.checkIntervalMinutes, sites: siteStatus });
 }
 
 (async () => {
@@ -137,6 +157,7 @@ async function runOnce() {
       await runOnce();
     } catch (e) {
       console.error(`[${ts()}] Ошибка: ${e.message}`);
+      saveJson(STATUS_FILE, { ...loadJson(STATUS_FILE, {}), running: false });
     }
     if (watch) await sleep(config.checkIntervalMinutes * 60 * 1000);
   } while (watch);

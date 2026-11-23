@@ -1,0 +1,12 @@
+{
+  "mail": {
+    "enabled": true,
+    "host": "smtp.yandex.ru",
+    "port": 465,
+    "secure": true,
+    "user": "your_login@yandex.ru",
+    "pass": "пароль приложения",
+    "from": "your_login@yandex.ru",
+    "to": ["recipient@example.com"]
+  }
+}
