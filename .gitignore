@@ -1,0 +1,9 @@
+node_modules/
+state.json
+new_films.json
+status.json
+changes.json
+config.local.json
+.env
+*.log
+.idea/

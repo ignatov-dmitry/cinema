@@ -1,0 +1,17 @@
+{
+  "sites": [
+    { "name": "movietaste", "url": "https://movietaste.ru/#event", "extractor": "movietaste" },
+    { "name": "cinemer", "url": "https://cinemer.ru/#tickets", "extractor": "cinemer" },
+    { "name": "kinomania", "url": "https://kinomaniamsk.ru/#movie-dinners", "extractor": "kinomania" }
+  ],
+  "timeout": 60000,
+  "waitAfterLoad": 3000,
+  "retryAttempts": 3,
+  "retryDelay": 5000,
+  "checkIntervalMinutes": 30,
+  "port": 3000,
+  "pageRefreshSeconds": 60,
+  "stateFile": "./state.json",
+  "newFilmsFile": "./new_films.json",
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+}

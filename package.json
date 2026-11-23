@@ -1,0 +1,17 @@
+{
+  "name": "cinema-parser",
+  "version": "1.0.0",
+  "description": "Film tracker",
+  "main": "parser.js",
+  "scripts": {
+    "start": "node parser.js",
+    "watch": "node parser.js --watch",
+    "web": "node server.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "puppeteer": "^22.15.0"
+  }
+}
