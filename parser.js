@@ -76,16 +76,22 @@ async function scrapeSite(browser, site) {
 async function notify(changes) {
   const m = config.mail;
   if (!m.enabled) return;
-  const pending = changes.filter((c) => c.notified === false);
-  if (!pending.length) return;
-  try {
-    await sendChanges(pending, config);
-    pending.forEach((c) => (c.notified = true));
-    console.log(`[${ts()}] Письмо отправлено (${pending.length} изм.) → ${m.to}`);
-  } catch (e) {
-    // notified остаётся false — отправка повторится при следующей проверке
-    console.error(`[${ts()}] Не удалось отправить письмо: ${e.message}`);
+  const recipients = [].concat(m.to);
+  for (const r of recipients) {
+    const pending = changes.filter((c) => c.notified === false && !(c.sentTo || []).includes(r));
+    if (!pending.length) continue;
+    try {
+      await sendChanges(pending, { ...config, mail: { ...m, to: [r] } });
+      pending.forEach((c) => (c.sentTo = [...(c.sentTo || []), r]));
+      console.log(`[${ts()}] Письмо отправлено (${pending.length} изм.) → ${r}`);
+    } catch (e) {
+      // получатель остаётся неотмеченным — повтор при следующей проверке
+      console.error(`[${ts()}] Не удалось отправить письмо ${r}: ${e.message.split('\n')[0].slice(0, 200)}`);
+    }
   }
+  changes.forEach((c) => {
+    if (c.notified === false && recipients.every((r) => (c.sentTo || []).includes(r))) c.notified = true;
+  });
 }
 
 async function runOnce() {

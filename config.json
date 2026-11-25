@@ -17,14 +17,14 @@
   "changesFile": "./changes.json",
   "statusFile": "./status.json",
   "mail": {
-    "enabled": false,
-    "host": "smtp.yandex.ru",
+    "enabled": true,
+    "host": "",
     "port": 465,
     "secure": true,
     "user": "",
     "pass": "",
-    "from": "",
-    "to": [],
+    "from": "cinema-parser@localhost.localdomain",
+    "to": ["ignatov.d43@gmail.com", "dmitry.maktawisch@yandex.by"],
     "subjectPrefix": "Киноафиша"
   },
   "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
