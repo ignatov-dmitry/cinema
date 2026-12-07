@@ -7,7 +7,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 
 function buildMessage(changes, cfg) {
   const bySite = {};
-  for (const c of changes) ((bySite[c.site] ||= {})[`${c.film}${c.city ? ` (${c.city})` : ''}`] ||= []).push(c);
+  for (const c of changes) ((bySite[c.site] ||= {})[`${c.film}${c.location || c.city ? ` · ${c.location || c.city}` : ''}`] ||= []).push(c);
 
   const text = [];
   const html = [];

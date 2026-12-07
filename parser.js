@@ -10,6 +10,7 @@ const STATE_FILE = cfgLib.resolve(config.stateFile);
 const CHANGES_FILE = cfgLib.resolve(config.changesFile);
 const STATUS_FILE = cfgLib.resolve(config.statusFile || 'status.json');
 const MAX_CHANGES = 1000;
+const STATE_SCHEMA = 2;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ts = () => new Date().toLocaleString('ru-RU');
@@ -28,7 +29,7 @@ const saveJson = (file, data) => {
   fs.renameSync(file + '.tmp', file);
 };
 
-// [{key,title,city,sessions:[...]}] -> { key: {title, city, sessions: {date: [...]}} }, только будущие даты
+// [{key,title,location,sessions:[...]}] -> { key: {title, location, sessions: {date: [...]}} }, только будущие даты
 function normalize(list, today) {
   const films = {};
   for (const f of list) {
@@ -38,7 +39,7 @@ function normalize(list, today) {
       (sessions[s.date] ||= []).push({ time: s.time || '', avail: s.avail || '', place: s.place || '' });
     }
     for (const d of Object.keys(sessions)) sessions[d].sort((a, b) => a.time.localeCompare(b.time));
-    films[f.key] = { title: f.title, city: f.city || '', sessions };
+    films[f.key] = { title: f.title, location: f.location || '', sessions };
   }
   return films;
 }
@@ -118,7 +119,8 @@ async function runOnce() {
         continue;
       }
       const next = normalize(res.films, today);
-      const prevFilms = state[site.name] && state[site.name].films;
+      // Состояние старой схемы (без локаций) не сравниваем — иначе все фильмы выглядели бы новыми
+      const prevFilms = state[site.name] && state[site.name].schema === STATE_SCHEMA ? state[site.name].films : null;
 
       // Пустой результат при непустом прошлом — вероятно сбой вёрстки/загрузки, а не «все сеансы отменены»
       if (prevFilms && totalSessions(next) === 0 && totalSessions(prune(prevFilms, today)) > 0) {
@@ -138,7 +140,7 @@ async function runOnce() {
         }));
       }
       changes.push(...found);
-      state[site.name] = { films: next, updatedAt: at };
+      state[site.name] = { schema: STATE_SCHEMA, films: next, updatedAt: at };
       siteStatus[site.name] = { ok: true, at, films: Object.keys(next).length, sessions: totalSessions(next) };
 
       console.log(`[${ts()}] ${site.name}: фильмов ${Object.keys(next).length}, сеансов ${totalSessions(next)}, изменений ${found.length}${prevFilms ? '' : ' (первый запуск, сохранён список)'}`);

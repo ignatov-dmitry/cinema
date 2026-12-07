@@ -4,15 +4,20 @@ const countsOf = (film) => {
   return o;
 };
 
-// prev/next: { filmKey: { title, city, sessions: { 'YYYY-MM-DD': [...] } } }
+// prev/next: { unitKey: { title, location, sessions: { 'YYYY-MM-DD': [...] } } }
+// Единица сравнения — фильм в одной локации. Если у уже известного фильма появилась/исчезла локация,
+// это отдельные события location_added / location_removed, а не «новый фильм».
 function diffFilms(site, prev, next) {
   const out = [];
-  const base = (key, f) => ({ site, filmKey: key, film: f.title, city: f.city || '' });
+  const base = (key, f) => ({ site, filmKey: key, film: f.title, location: f.location || '' });
+  const titles = (films) => new Set(Object.values(films).map((f) => f.title));
+  const prevTitles = titles(prev);
+  const nextTitles = titles(next);
 
   for (const [key, f] of Object.entries(next)) {
     const p = prev[key];
     if (!p) {
-      out.push({ ...base(key, f), type: 'film_added', dates: countsOf(f) });
+      out.push({ ...base(key, f), type: prevTitles.has(f.title) ? 'location_added' : 'film_added', dates: countsOf(f) });
       continue;
     }
     const a = countsOf(p);
@@ -26,7 +31,7 @@ function diffFilms(site, prev, next) {
     }
   }
   for (const [key, p] of Object.entries(prev)) {
-    if (!next[key]) out.push({ ...base(key, p), type: 'film_removed', dates: countsOf(p) });
+    if (!next[key]) out.push({ ...base(key, p), type: nextTitles.has(p.title) ? 'location_removed' : 'film_removed', dates: countsOf(p) });
   }
   return out;
 }
@@ -45,6 +50,8 @@ function describe(c) {
   switch (c.type) {
     case 'film_added': return `Новый фильм. Даты: ${dates(c.dates)}`;
     case 'film_removed': return `Фильм пропал с афиши (были: ${dates(c.dates)})`;
+    case 'location_added': return `Новая локация. Даты: ${dates(c.dates)}`;
+    case 'location_removed': return `Локация пропала с афиши (были: ${dates(c.dates)})`;
     case 'date_added': return `Добавлена дата ${fmtDate(c.date)} — ${sessions(c.to)}`;
     case 'date_removed': return `Дата ${fmtDate(c.date)} удалена (было ${sessions(c.from)})`;
     case 'count_changed': return `${fmtDate(c.date)}: число сеансов ${c.from} → ${c.to}`;

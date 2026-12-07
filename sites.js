@@ -5,7 +5,8 @@ async function open(page, url, cfg) {
   await sleep(cfg.waitAfterLoad);
 }
 
-// Каждый скрапер возвращает [{ key, title, city?, url?, sessions: [{ date: 'YYYY-MM-DD', time, avail, place }] }]
+// Каждый скрапер возвращает «показы фильма в одной локации»:
+// [{ key, title, location, sessions: [{ date: 'YYYY-MM-DD', time, avail }] }]
 
 async function movietaste(page, site, cfg) {
   await open(page, site.url, cfg);
@@ -25,15 +26,19 @@ async function movietaste(page, site, cfg) {
     await sleep(500);
     const info = await page.evaluate(() => {
       const m = document.querySelector('.modal.open');
+      // Ресторан: у карточек «любой ресторан» — метка в каждом сеансе, у остальных — строка «Место»
+      const placeRow = [...m.querySelectorAll('.event-meta .row')].find((r) => /^Место/i.test(r.querySelector('.k')?.textContent.trim() || ''));
+      const placeText = (placeRow?.querySelector('.v')?.textContent || '').split('·')[0].replace(/^\s*Ресторан\s*/i, '').replace(/[«»"]/g, '').trim();
       const sessions = [...m.querySelectorAll('.date-chip')]
         .filter((c) => !c.hidden)
         .map((c) => ({
           date: ((c.dataset.event || '').match(/(\d{4}-\d{2}-\d{2})$/) || [])[1],
           time: c.querySelector('.time')?.textContent.trim() || '',
           avail: c.querySelector('.avail')?.textContent.trim() || '',
+          venue: c.querySelector('.venue-tag')?.textContent.trim() || placeText,
         }))
         .filter((s) => s.date);
-      return { title: m.querySelector('.modal-title')?.textContent.trim() || '', sessions };
+      return { title: m.querySelector('.modal-title')?.textContent.trim() || '', placeText, sessions };
     });
     await page.evaluate(() => {
       document.querySelectorAll('.modal.open').forEach((m) => {
@@ -46,7 +51,20 @@ async function movietaste(page, site, cfg) {
 
     const title = info.title || card.alt;
     if (!title) throw new Error(`не удалось определить название карточки #${card.i}`);
-    films.push({ key: `${card.city}|${title}`, title, city: card.city, sessions: info.sessions });
+    // Один фильм в одной карточке может идти в нескольких ресторанах — каждый ресторан отдельной локацией
+    const byVenue = new Map();
+    if (!info.sessions.length) byVenue.set(info.placeText, []);
+    for (const s of info.sessions) {
+      if (!byVenue.has(s.venue)) byVenue.set(s.venue, []);
+      byVenue.get(s.venue).push({ date: s.date, time: s.time, avail: s.avail });
+    }
+    for (const [venue, sessions] of byVenue) {
+      const location = venue ? `${card.city} (${venue})` : card.city;
+      const key = `${title}|${location}`;
+      const existing = films.find((f) => f.key === key);
+      if (existing) existing.sessions.push(...sessions);
+      else films.push({ key, title, location, sessions });
+    }
   }
   return films;
 }
@@ -69,16 +87,28 @@ async function cinemer(page, site, cfg) {
     return shows;
   }, cfg.monthsAhead || 6);
 
+  // «Москва · ул. Пятницкая 27, стр. 1» -> «Москва, Пятницкая 27»
+  const shortVenue = (venue) => {
+    const [city, ...rest] = String(venue || '').split('·').map((x) => x.trim());
+    const addr = rest
+      .join(' ')
+      .replace(/,\s*(стр|корп|эт)[.\s].*$/i, '')
+      .replace(/^(ул\.|улица)\s*/i, '')
+      .replace(/,\s*(?=\d)/g, ' ')
+      .trim();
+    return [city, addr].filter(Boolean).join(', ');
+  };
+
   const films = new Map();
   for (const s of data) {
     if (s.status && s.status !== 'active') continue;
-    const key = String(s.film_id);
-    if (!films.has(key)) films.set(key, { key, title: s.title, sessions: [] });
+    const location = shortVenue(s.venue) || s.hall || '';
+    const key = `${s.film_id}|${location}`;
+    if (!films.has(key)) films.set(key, { key, title: s.title, location, sessions: [] });
     films.get(key).sessions.push({
       date: s.session_date,
       time: String(s.session_time || '').slice(0, 5),
       avail: Number(s.available_tables) > 0 ? `свободно столов: ${s.available_tables}` : 'Мест нет',
-      place: s.hall || s.venue || '',
     });
   }
   return [...films.values()];
@@ -93,14 +123,15 @@ async function filmdujour(page, site, cfg) {
       panel.querySelectorAll('article.pick').forEach((a) => {
         const link = a.querySelector('.pick__film a');
         if (!link) return;
-        const key = (link.getAttribute('href') || '').replace(/^\/kino\//, '') || link.textContent.trim();
-        if (!map.has(key)) map.set(key, { key, title: link.textContent.trim(), sessions: [] });
+        const slug = (link.getAttribute('href') || '').replace(/^\/kino\//, '') || link.textContent.trim();
+        const location = (a.querySelector('.pick__where .nobr')?.textContent || '').replace(/[«»"]/g, '').trim();
+        const key = `${slug}|${location}`;
+        if (!map.has(key)) map.set(key, { key, title: link.textContent.trim(), location, sessions: [] });
         const dt = a.querySelector('time')?.getAttribute('datetime') || '';
         map.get(key).sessions.push({
           date,
           time: dt.slice(11, 16),
           avail: a.querySelector('.pick__left')?.textContent.trim() || '',
-          place: a.querySelector('.pick__where .nobr')?.textContent.trim() || '',
         });
       });
     });

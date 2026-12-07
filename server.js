@@ -27,12 +27,15 @@ function buildData() {
   for (const c of changes) {
     if (new Date(c.at).getTime() < since) continue;
     const fk = `${c.site}|${c.filmKey}`;
-    if (c.type === 'film_added') filmMark[fk] = 'new';
+    if (c.type === 'film_added') filmMark[fk] = 'film';
+    else if (c.type === 'location_added') filmMark[fk] = 'location';
     else if (c.date) dateMark[`${fk}|${c.date}`] = c;
   }
 
   const sites = config.sites.map((s) => {
-    const films = Object.entries((state[s.name] && state[s.name].films) || {}).map(([key, f]) => {
+    // Единица состояния — фильм в одной локации; в UI локации группируются внутри фильма
+    const byTitle = new Map();
+    for (const [key, f] of Object.entries((state[s.name] && state[s.name].films) || {})) {
       const fk = `${s.name}|${key}`;
       const months = {};
       for (const [date, list] of Object.entries(f.sessions).sort()) {
@@ -42,17 +45,21 @@ function buildData() {
           date,
           day: Number(date.slice(8, 10)),
           count: list.length,
-          times: list.map((x) => [x.time, x.avail, x.place].filter(Boolean).join(' · ')),
+          times: list.map((x) => [x.time, x.avail].filter(Boolean).join(' · ')),
           mark: mark ? { type: mark.type, from: mark.from, to: mark.to, at: mark.at } : null,
         });
       }
-      return {
-        title: f.title,
-        city: f.city,
-        isNew: filmMark[fk] === 'new',
+      if (!byTitle.has(f.title)) byTitle.set(f.title, { title: f.title, isNew: false, locations: [] });
+      const film = byTitle.get(f.title);
+      if (filmMark[fk] === 'film') film.isNew = true;
+      film.locations.push({
+        label: f.location || '',
+        isNewLocation: filmMark[fk] === 'location',
         months: Object.entries(months).map(([ym, dates]) => ({ label: `${MONTH_NAMES[Number(ym.slice(5)) - 1]} ${ym.slice(0, 4)}`, dates })),
-      };
-    });
+      });
+    }
+    const films = [...byTitle.values()];
+    films.forEach((f) => f.locations.sort((a, b) => a.label.localeCompare(b.label, 'ru')));
     films.sort((a, b) => a.title.localeCompare(b.title, 'ru'));
     return { name: s.name, url: s.url, updatedAt: state[s.name] && state[s.name].updatedAt, status: (status.sites || {})[s.name] || null, films };
   });
@@ -80,9 +87,10 @@ a{color:#7cc4ff}h1{margin-bottom:4px}h2{margin-top:32px;border-bottom:1px solid 
 .banner{display:none;margin:12px 0;padding:10px 14px;border-radius:8px;background:#6b1d1d}.banner.on{display:block}
 .banner.warn{background:#6b4e00}
 .change{display:grid;grid-template-columns:150px 120px 1fr;gap:8px;padding:7px 0;border-bottom:1px solid #2a2a2a;font-size:14px}
-.t-film_added,.t-date_added{border-left:4px solid #3fb950;padding-left:8px}
+.t-film_added,.t-date_added,.t-location_added{border-left:4px solid #3fb950;padding-left:8px}
 .t-count_changed{border-left:4px solid #d29922;padding-left:8px}
-.t-date_removed,.t-film_removed{border-left:4px solid #f85149;padding-left:8px}
+.t-date_removed,.t-film_removed,.t-location_removed{border-left:4px solid #f85149;padding-left:8px}
+.loc{margin:8px 0 10px 8px;padding-left:10px;border-left:2px solid #333}.locname{font-weight:600;color:#cfd8dc;font-size:14px}
 details{margin:8px 0;background:#181818;border-radius:8px;padding:8px 12px}summary{cursor:pointer;font-weight:600}
 .film{margin:10px 0 14px}.film h4{margin:6px 0}.month{margin:6px 0 2px;color:#aaa;font-size:13px}
 .dates{display:flex;gap:6px;flex-wrap:wrap}
@@ -116,14 +124,15 @@ function render(d){
   const b=document.getElementById('banner');
   if(stale||!s.lastCheck){b.className='banner warn on';b.textContent=s.lastCheck?'Парсер давно не обновлял данные (последняя проверка '+Math.round(age)+' мин назад). Проверьте, запущен ли watch.cmd.':'Данных ещё нет — парсер не запускался. Запустите watch.cmd.'}
   else if(failures===0){b.className='banner'}
-  document.getElementById('changes').innerHTML=d.changes.length?d.changes.map(x=>'<div class="change t-'+x.type+'"><span class="muted">'+fmt(x.at)+'</span><span>'+esc(x.site)+'</span><span><b>'+esc(x.film)+'</b>'+(x.city?' <span class="muted">('+esc(x.city)+')</span>':'')+' — '+esc(x.text)+'</span></div>').join(''):'<p class="muted">Изменений пока не было (первый запуск только запоминает афишу).</p>';
+  document.getElementById('changes').innerHTML=d.changes.length?d.changes.map(x=>'<div class="change t-'+x.type+'"><span class="muted">'+fmt(x.at)+'</span><span>'+esc(x.site)+'</span><span><b>'+esc(x.film)+'</b>'+((x.location||x.city)?' <span class="muted">· '+esc(x.location||x.city)+'</span>':'')+' — '+esc(x.text)+'</span></div>').join(''):'<p class="muted">Изменений пока не было (первый запуск только запоминает афишу).</p>';
   document.getElementById('sites').innerHTML=d.sites.map(st=>{
     const err=st.status&&!st.status.ok?'<div class="siteerr">Последняя проверка не удалась: '+esc(st.status.error)+'</div>':'';
-    const films=st.films.map(f=>'<div class="film"><h4>'+esc(f.title)+(f.city?' <span class="muted">('+esc(f.city)+')</span>':'')+(f.isNew?'<span class="badge">NEW</span>':'')+'</h4>'+
-      (f.months.length?f.months.map(mo=>'<div class="month">'+esc(mo.label)+'</div><div class="dates">'+mo.dates.map(x=>{
+    const monthsHtml=months=>months.length?months.map(mo=>'<div class="month">'+esc(mo.label)+'</div><div class="dates">'+mo.dates.map(x=>{
         const mk=x.mark;let cls='d',tip=x.times.join('\\n');
         if(mk){cls+=' '+(mk.type==='count_changed'?'count_changed':'added');tip+='\\n'+(mk.type==='count_changed'?'Было '+mk.from+' → стало '+mk.to:'Новая дата')+' ('+fmt(mk.at)+')'}
-        return '<div class="'+cls+'" title="'+esc(tip)+'"><b>'+x.day+'</b><small>'+x.count+' сеанс.'+(mk&&mk.type==='count_changed'?' (было '+mk.from+')':'')+'</small></div>'}).join('')+'</div>').join(''):'<span class="muted">Нет предстоящих сеансов</span>')+'</div>').join('');
+        return '<div class="'+cls+'" title="'+esc(tip)+'"><b>'+x.day+'</b><small>'+x.count+' сеанс.'+(mk&&mk.type==='count_changed'?' (было '+mk.from+')':'')+'</small></div>'}).join('')+'</div>').join(''):'<span class="muted">Нет предстоящих сеансов</span>';
+    const films=st.films.map(f=>'<div class="film"><h4>'+esc(f.title)+(f.isNew?'<span class="badge">NEW</span>':'')+'</h4>'+
+      f.locations.map(l=>'<div class="loc">'+(l.label?'<div class="locname">'+esc(l.label)+(l.isNewLocation?'<span class="badge">новая локация</span>':'')+'</div>':'')+monthsHtml(l.months)+'</div>').join('')+'</div>').join('');
     return '<details data-k="'+esc(st.name)+'"'+(open.has(st.name)?' open':'')+'><summary>'+esc(st.name)+' — '+st.films.length+' фильм(ов) <a href="'+esc(st.url)+'" target="_blank">сайт</a> <span class="muted">· обновлено '+fmt(st.updatedAt)+'</span></summary>'+err+films+'</details>'}).join('');
 }
 document.getElementById('sites').addEventListener('toggle',e=>{const k=e.target.dataset&&e.target.dataset.k;if(!k)return;e.target.open?open.add(k):open.delete(k);localStorage.setItem('open',JSON.stringify([...open]))},true);
