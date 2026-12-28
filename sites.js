@@ -9,6 +9,13 @@ async function open(page, url, cfg) {
 // [{ key, title, location, sessions: [{ date: 'YYYY-MM-DD', time, avail }] }]
 
 async function movietaste(page, site, cfg) {
+  // «Москва, Покровский бульвар, 8, стр. 2А» -> «Покровский бульвар 8»
+  const street = (addr) => {
+    const parts = String(addr || '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (parts.length < 2) return '';
+    const house = (parts[2] || '').match(/^\d+[а-яa-z]?(?:\/\d+)*/i);
+    return `${parts[1]}${house ? ' ' + house[0] : ''}`;
+  };
   await open(page, site.url, cfg);
   const cards = await page.evaluate(() =>
     [...document.querySelectorAll('#event .film-card')].map((c, i) => ({
@@ -28,7 +35,9 @@ async function movietaste(page, site, cfg) {
       const m = document.querySelector('.modal.open');
       // Ресторан: у карточек «любой ресторан» — метка в каждом сеансе, у остальных — строка «Место»
       const placeRow = [...m.querySelectorAll('.event-meta .row')].find((r) => /^Место/i.test(r.querySelector('.k')?.textContent.trim() || ''));
-      const placeText = (placeRow?.querySelector('.v')?.textContent || '').split('·')[0].replace(/^\s*Ресторан\s*/i, '').replace(/[«»"]/g, '').trim();
+      const placeParts = (placeRow?.querySelector('.v')?.textContent || '').split('·').map((x) => x.trim());
+      const placeText = (placeParts[0] || '').replace(/^\s*Ресторан\s*/i, '').replace(/[«»"]/g, '').trim();
+      const placeAddr = placeParts.slice(1).join(' ');
       const sessions = [...m.querySelectorAll('.date-chip')]
         .filter((c) => !c.hidden)
         .map((c) => ({
@@ -38,8 +47,12 @@ async function movietaste(page, site, cfg) {
           venue: c.querySelector('.venue-tag')?.textContent.trim() || placeText,
         }))
         .filter((s) => s.date);
-      return { title: m.querySelector('.modal-title')?.textContent.trim() || '', placeText, sessions };
+      return { title: m.querySelector('.modal-title')?.textContent.trim() || '', placeText, placeAddr, sessions };
     });
+    // «Movie Taste» — это сам организатор, а не ресторан: подписываем площадку улицей и домом
+    const own = (v) => (/^movie\s*taste$/i.test(v) ? street(info.placeAddr) || v : v);
+    info.placeText = own(info.placeText);
+    info.sessions.forEach((s) => (s.venue = own(s.venue)));
     await page.evaluate(() => {
       document.querySelectorAll('.modal.open').forEach((m) => {
         const x = m.querySelector('.modal-close');
