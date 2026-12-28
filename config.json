@@ -5,7 +5,7 @@
     { "name": "film-du-jour", "url": "https://film-du-jour.ru/afisha", "scraper": "filmdujour" },
     { "name": "oblikspace", "url": "https://oblikspace.ru/cinema/hall.php#dates", "scraper": "oblikspace", "location": "Москва (Облик)" }
   ],
-  "update": { "repo": "", "branch": "main" },
+  "update": { "repo": "ignatov-dmitry/cinema", "branch": "master" },
   "timeout": 60000,
   "waitAfterLoad": 3000,
   "retryAttempts": 3,
