@@ -12,6 +12,7 @@
 | https://movietaste.ru (`#event`) | карточки фильмов → окно с датами (Москва и СПб) |
 | https://cinemer.ru (`#tickets`) | календарь сеансов (API `tickets.cinemer.ru`), `monthsAhead` месяцев вперёд |
 | https://film-du-jour.ru/afisha | календарь афиши |
+| https://oblikspace.ru/cinema/hall.php (`#dates`) | карточки сеансов на странице; локация `Москва (Облик)` (параметр `location` сайта) |
 
 ## Установка с нуля (Windows)
 
@@ -70,7 +71,14 @@
 | `server.js` | веб-страница и `/api/data` |
 | `config.json` / `config.local.json` | настройки / локальные секреты |
 | `state.json`, `changes.json`, `status.json` | текущая афиша, журнал изменений, статус (не в git) |
-| `install.cmd` / `run.cmd` / `watch.cmd` | установка и запуск |
+| `install.cmd` / `run.cmd` / `watch.cmd` / `update.cmd` | установка, запуск, обновление |
+
+## Обновление программы
+Обновление не требует git и авторизации: `update.cmd` скачивает zip-архив **публичного** репозитория GitHub и копирует файлы поверх текущих.
+1. Один раз укажите репозиторий в `config.json`: `"update": { "repo": "владелец/имя", "branch": "main" }` (хранится в репозитории, поэтому у клиента заполнится после первого же обновления).
+2. Остановите `watch.cmd` (если запущен) и запустите `update.cmd`, затем снова `watch.cmd`.
+
+Не затрагиваются: `config.local.json` (почта, пароли, свои настройки), `state.json`, `changes.json`, `status.json`, `node_modules`. Личные настройки клиента храните только в `config.local.json` — `config.json` при обновлении заменяется. Пакеты доустанавливаются сами, если изменился `package.json`. Требуется Windows 10+ (встроенный `tar`).
 
 ## Настройки (`config.json`)
 `sites`, `timeout`, `waitAfterLoad`, `retryAttempts`, `retryDelay`, `monthsAhead` (глубина календаря cinemer), `checkIntervalMinutes`, `port`, `pageRefreshSeconds`, `highlightHours`, блок `mail`.

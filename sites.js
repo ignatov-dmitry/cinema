@@ -141,4 +141,27 @@ async function filmdujour(page, site, cfg) {
   return films;
 }
 
-module.exports = { movietaste, cinemer, filmdujour };
+async function oblikspace(page, site, cfg) {
+  await open(page, site.url, cfg);
+  const location = site.location || 'Москва (Облик)';
+  const films = await page.evaluate((location) => {
+    const map = new Map();
+    document.querySelectorAll('#dates a.cv2-film[data-day]').forEach((a) => {
+      const title = a.querySelector('strong')?.textContent.trim();
+      const date = a.getAttribute('data-day');
+      if (!title || !date) return;
+      const key = `${title}|${location}`;
+      if (!map.has(key)) map.set(key, { key, title, location, sessions: [] });
+      map.get(key).sessions.push({
+        date,
+        time: a.getAttribute('data-start') || '',
+        avail: a.hasAttribute('data-sold-out') ? 'sold out' : '',
+      });
+    });
+    return [...map.values()];
+  }, location);
+  if (!films.length) throw new Error('на странице не найдено ни одного сеанса');
+  return films;
+}
+
+module.exports = { movietaste, cinemer, filmdujour, oblikspace };
